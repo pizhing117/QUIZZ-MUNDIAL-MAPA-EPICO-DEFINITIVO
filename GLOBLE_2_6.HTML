@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GeoGuess · Adivina los países</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.plot.ly/plotly-2.32.0.min.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+        :root { --accent:#38bdf8; --panel:#0e1626; --panel-2:#1b2536; --line:rgba(255,255,255,0.10); --line-strong:rgba(255,255,255,0.20); --txt:#f8fafc; --txt-dim:#9aa6b8; --txt-faint:#5b6b80; --radius:16px; }
+        * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+        body, html { margin:0; padding:0; width:100vw; height:100vh; font-family:"Inter",sans-serif; overflow:hidden; background-color:#05080f; transition:background-color .45s ease; }
+
+        /* Lienzo: globo => cuadrado vmax (sin barras); plano => viewport completo */
+        #map-div { position:fixed; width:100vmax; height:100vmax; left:50%; top:50%; transform:translate(-50%,-50%); touch-action:none; z-index:0; }
+        body.flat-mode #map-div { width:100vw; height:100vh; left:0; top:0; transform:none; }
+        .js-plotly-plot [clip-path] { clip-path:none !important; -webkit-clip-path:none !important; }
+        .js-plotly-plot .plotly .geolayer, .js-plotly-plot .plotly .geolayer > g, .js-plotly-plot .plotly .geolayer path { clip-path:none !important; -webkit-clip-path:none !important; }
+        .js-plotly-plot, .plot-container, .svg-container, .main-svg { background:transparent !important; }
+        .modebar { display:none !important; }
+
+        .glass-hud { background:rgba(14,22,38,0.92); border:1px solid var(--line); color:var(--txt); }
+        .menu-card { background:rgba(10,15,26,0.90); border:1px solid var(--line); border-radius:var(--radius); }
+
+        .btn-mode { background:var(--panel-2); border:1px solid var(--line); color:var(--txt-dim); transition:background-color .16s,color .16s,border-color .16s; cursor:pointer; border-radius:12px; }
+        .btn-mode:hover { background:#243044; color:var(--txt); border-color:var(--line-strong); }
+        .btn-mode:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+        .btn-mode.active { background:var(--accent); border-color:var(--accent); color:#052e3d; }
+        .btn-mode.active span { color:#052e3d !important; }
+        .btn-world { background:#22c55e !important; border-color:#22c55e !important; color:#04220f !important; font-weight:900; }
+        .btn-world:hover { background:#34d96a !important; border-color:#34d96a !important; }
+        .btn-random { background:#a855f7 !important; border-color:#a855f7 !important; color:#1a0533 !important; font-weight:900; }
+        .btn-random:hover { background:#b975f8 !important; border-color:#b975f8 !important; }
+
+        .toggle { background:var(--panel-2); border:1px solid var(--line); color:var(--txt-dim); border-radius:999px; cursor:pointer; transition:.15s; font-weight:700; }
+        .toggle .dot { width:9px; height:9px; border-radius:999px; background:var(--txt-faint); transition:.15s; }
+        .toggle.on { background:rgba(56,189,248,0.16); border-color:var(--accent); color:var(--accent); }
+        .toggle.on .dot { background:var(--accent); }
+        .seg { display:inline-flex; background:var(--panel-2); border:1px solid var(--line); border-radius:999px; overflow:hidden; }
+        .seg button { background:transparent; color:var(--txt-dim); border:none; cursor:pointer; font-weight:700; transition:.15s; }
+        .seg button.on { background:var(--accent); color:#052e3d; }
+        .mini-select { background:var(--panel-2); border:1px solid var(--line); color:var(--txt); border-radius:999px; font-weight:700; outline:none; cursor:pointer; padding:.45rem .8rem; }
+
+        .zoom-controls { position:absolute; display:flex; flex-direction:column; gap:.5rem; z-index:20; pointer-events:auto; bottom:7.5rem; right:.75rem; }
+        .zoom-btn { width:42px; height:42px; border-radius:12px; background:rgba(14,22,38,0.92); border:1px solid var(--line); color:var(--txt); font-size:22px; font-weight:700; line-height:1; display:flex; align-items:center; justify-content:center; cursor:pointer; transition:background-color .16s,border-color .16s; }
+        .zoom-btn:hover { background:var(--accent); border-color:var(--accent); color:#052e3d; }
+
+        #toast-container { position:absolute; bottom:6.5rem; left:50%; transform:translateX(-50%); z-index:100; pointer-events:none; width:90%; max-width:420px; display:flex; justify-content:center; }
+        .toast { background:rgba(8,12,20,0.96); border:1.5px solid; padding:10px 22px; border-radius:999px; font-weight:800; font-size:.8rem; letter-spacing:.08em; color:#fff; opacity:0; transform:translateY(16px); transition:opacity .25s,transform .25s; text-transform:uppercase; text-align:center; }
+        .toast.show { opacity:1; transform:translateY(0); }
+
+        .input-modern { background:transparent; border:none; color:var(--txt); font-weight:800; font-size:1rem; outline:none; width:100%; text-align:center; letter-spacing:.03em; }
+        .input-modern::placeholder { color:var(--txt-faint); font-weight:600; }
+        .input-error::placeholder { color:#ef4444; }
+
+        /* País objetivo: aparece al centro y se acomoda a un lado */
+        #click-target-ui { position:absolute; left:50%; top:42%; transform:translate(-50%,-50%) scale(1.06); transition:left .55s cubic-bezier(.4,0,.2,1), top .55s cubic-bezier(.4,0,.2,1), transform .55s cubic-bezier(.4,0,.2,1); z-index:30; }
+        #click-target-ui.docked { left:0; top:88px; transform:translate(10px,0) scale(.92); }
+        #type-target-ui { position:absolute; left:50%; top:17%; transform:translateX(-50%); z-index:30; }
+        @media (max-width:767px){
+            #click-target-ui.docked { left:50%; top:78px; transform:translate(-50%,0) scale(.86); }
+            #type-target-ui { top:13%; }
+        }
+
+        .shake { animation:shake .4s both; }
+        @keyframes shake { 10%,90%{transform:translate3d(-2px,0,0);} 20%,80%{transform:translate3d(3px,0,0);} 30%,50%,70%{transform:translate3d(-5px,0,0);} 40%,60%{transform:translate3d(5px,0,0);} }
+        select option { background-color:#0e1626; color:#fff; }
+        .scroll-soft::-webkit-scrollbar { width:6px; }
+        .scroll-soft::-webkit-scrollbar-thumb { background:rgba(255,255,255,0.12); border-radius:999px; }
+        .hero-title { text-shadow:0 2px 24px rgba(0,0,0,0.6); }
+
+        @media (min-width:768px){
+            .zoom-btn { width:46px; height:46px; font-size:24px; }
+            .zoom-controls { bottom:1.25rem; right:1.25rem; }
+            #toast-container { bottom:5.5rem; }
+            .toast { padding:13px 34px; font-size:1rem; letter-spacing:.12em; }
+            .input-modern { font-size:1.15rem; }
+        }
+    </style>
+</head>
+<body id="main-body">
+
+    <div id="map-div"></div>
+
+    <!-- Toggle idioma -->
+    <div class="seg text-[11px] md:text-xs absolute top-3 right-3 z-[60]" id="lang-toggle">
+        <button data-lang="es" class="on px-3 py-1.5">ES</button>
+        <button data-lang="en" class="px-3 py-1.5">EN</button>
+    </div>
+
+    <!-- PORTADA / MENÚ -->
+    <section id="intro-screen" class="absolute inset-0 z-50 flex flex-col transition-opacity duration-500">
+        <div class="pointer-events-none absolute inset-0" style="background:linear-gradient(to bottom, rgba(5,8,15,0.62) 0%, rgba(5,8,15,0.05) 26%, rgba(5,8,15,0.10) 52%, rgba(5,8,15,0.92) 88%);"></div>
+
+        <div class="relative z-10 text-center pt-9 md:pt-14 px-4 pointer-events-none">
+            <h1 class="hero-title text-5xl sm:text-6xl md:text-8xl font-black tracking-tighter text-white">Geo<span style="color:var(--accent);">Guess</span></h1>
+            <p class="hero-title text-[11px] sm:text-sm md:text-lg text-slate-300 mt-1 font-semibold tracking-[0.25em] uppercase" data-i18n="tagline">Atlas interactivo · 194 países</p>
+        </div>
+
+        <div class="flex-1 min-h-0"></div>
+
+        <div class="relative z-10 w-full flex justify-center px-3 pb-3 md:pb-5">
+            <div class="menu-card w-full max-w-3xl p-4 md:p-6 overflow-y-auto scroll-soft" style="max-height:64vh;">
+                <div class="text-[10px] md:text-xs font-bold uppercase tracking-widest text-slate-400 mb-1.5" data-i18n="mode">Modo</div>
+                <div class="grid grid-cols-3 gap-2 md:gap-3 mb-4">
+                    <button class="btn-mode mode-select-btn active py-2.5 md:py-3.5 flex flex-col items-center text-center gap-0.5" data-mode="click"><span class="font-bold text-sm md:text-base text-white" data-i18n="mode_click">Clásico</span><span class="text-[9px] md:text-[11px] opacity-80 font-medium" data-i18n="mode_click_d">Con fronteras</span></button>
+                    <button class="btn-mode mode-select-btn py-2.5 md:py-3.5 flex flex-col items-center text-center gap-0.5" data-mode="blind"><span class="font-bold text-sm md:text-base text-white" data-i18n="mode_blind">Ciego</span><span class="text-[9px] md:text-[11px] opacity-80 font-medium" data-i18n="mode_blind_d">Sin fronteras</span></button>
+                    <button class="btn-mode mode-select-btn py-2.5 md:py-3.5 flex flex-col items-center text-center gap-0.5" data-mode="type"><span class="font-bold text-sm md:text-base text-white" data-i18n="mode_type">Teclado</span><span class="text-[9px] md:text-[11px] opacity-80 font-medium" data-i18n="mode_type_d">Escribe</span></button>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 mb-4">
+                    <button class="toggle on flex items-center gap-2 px-3 py-1.5 text-[11px] md:text-xs" data-key="sound"><span class="dot"></span><span data-i18n="set_sound">Sonido</span></button>
+                    <button class="toggle on flex items-center gap-2 px-3 py-1.5 text-[11px] md:text-xs" data-key="timer"><span class="dot"></span><span data-i18n="set_timer">Cronómetro</span></button>
+                    <button class="toggle flex items-center gap-2 px-3 py-1.5 text-[11px] md:text-xs" data-key="hint"><span class="dot"></span><span data-i18n="set_hint">Pista inicial</span></button>
+                    <button class="toggle on flex items-center gap-2 px-3 py-1.5 text-[11px] md:text-xs" data-key="rotate"><span class="dot"></span><span data-i18n="set_rotate">Giro auto</span></button>
+                    <div class="flex items-center gap-2 ml-auto">
+                        <span class="text-[10px] md:text-xs font-semibold text-slate-400 uppercase tracking-wider" data-i18n="set_tries">Intentos</span>
+                        <div class="seg text-[11px] md:text-xs" id="seg-attempts"><button data-attempts="3" class="on px-3 py-1.5">3</button><button data-attempts="2" class="px-3 py-1.5">2</button><button data-attempts="1" class="px-3 py-1.5">1</button></div>
+                    </div>
+                </div>
+
+                <p class="text-[9px] md:text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" data-i18n="grp_america">América</p>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="América del Norte" data-i18n="r_na">Norteamérica</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="Centroamérica" data-i18n="r_ca">Centroamérica</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="América del Sur" data-i18n="r_sa">Sudamérica</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="América" data-i18n="r_all_am">América completa</button>
+                </div>
+                <p class="text-[9px] md:text-[10px] font-bold uppercase tracking-widest text-slate-500 mb-1.5" data-i18n="grp_world">Mundo</p>
+                <div class="grid grid-cols-2 md:grid-cols-3 gap-2 mb-3">
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="El Caribe" data-i18n="r_carib">El Caribe</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="Europa" data-i18n="r_eu">Europa</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="Asia" data-i18n="r_as">Asia</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="África" data-i18n="r_af">África</button>
+                    <button class="btn-mode region-btn py-2.5 px-2 text-xs md:text-sm font-semibold text-white" data-region="Oceanía" data-i18n="r_oc">Oceanía</button>
+                    <button class="btn-mode region-btn btn-random py-2.5 px-2 text-xs md:text-sm" data-region="__random__" data-i18n="r_random">Sorpréndeme</button>
+                </div>
+                <button class="btn-mode region-btn btn-world w-full py-3 px-2 text-sm md:text-base mb-4" data-region="Mundo" data-i18n="r_world">Mundo entero</button>
+
+                <div class="flex flex-wrap items-center justify-center gap-2 md:gap-3 pt-3 border-t border-white/10">
+                    <div class="flex items-center gap-2">
+                        <span class="text-[10px] md:text-xs font-semibold text-slate-400 uppercase tracking-wider" data-i18n="view">Vista</span>
+                        <select id="menu-proj" class="mini-select text-[11px] md:text-xs"><option value="orthographic" data-i18n="view_globe">Globo 3D</option><option value="robinson" data-i18n="view_flat">Mapa plano</option></select>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <span class="text-[10px] md:text-xs font-semibold text-slate-400 uppercase tracking-wider" data-i18n="theme">Tema</span>
+                        <select id="menu-theme" class="mini-select text-[11px] md:text-xs">
+                            <option value="caricatura" selected data-i18n="th_cartoon">Caricatura</option>
+                            <option value="oceano" data-i18n="th_ocean">Océano</option>
+                            <option value="pizarra" data-i18n="th_chalk">Pizarra</option>
+                            <option value="bosque" data-i18n="th_forest">Bosque</option>
+                            <option value="atardecer" data-i18n="th_sunset">Atardecer</option>
+                            <option value="papel" data-i18n="th_paper">Papel</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- HUD -->
+    <section id="hud-screen" class="absolute inset-0 z-40 pointer-events-none hidden flex-col justify-between p-2 md:p-5">
+        <div class="flex flex-row justify-between items-start gap-2 w-full">
+            <div class="glass-hud rounded-xl py-1.5 px-3 md:px-4 pointer-events-auto border-l-4 w-max" id="hud-logo-border" style="border-left-color:var(--accent);">
+                <h1 class="text-xs md:text-lg font-black tracking-wide text-white">GeoGuess</h1>
+                <p id="hud-region-name" class="text-[9px] md:text-xs font-bold uppercase tracking-widest mt-0.5">AMÉRICA</p>
+            </div>
+            <div class="flex flex-wrap md:flex-nowrap justify-end items-start gap-2 pointer-events-auto">
+                <div class="glass-hud flex items-center gap-3 md:gap-4 rounded-xl px-3 md:px-5 py-1.5 md:py-2">
+                    <div class="flex flex-col items-center">
+                        <span class="text-[8px] md:text-[9px] uppercase font-bold text-slate-400 tracking-widest" data-i18n="progress">Progreso</span>
+                        <div class="text-base md:text-xl font-black leading-none mt-1"><span id="score-display">0</span> <span class="text-xs md:text-sm text-slate-500">/ <span id="total-display">0</span></span></div>
+                    </div>
+                    <div class="w-px h-7 bg-white/10" id="timer-sep"></div>
+                    <div class="flex flex-col items-center min-w-[2.4rem]" id="timer-block">
+                        <span class="text-[8px] md:text-[9px] uppercase font-bold text-slate-400 tracking-widest" data-i18n="time">Tiempo</span>
+                        <span id="timer-display" class="text-base md:text-xl font-mono font-black text-white leading-none mt-1">00:00</span>
+                    </div>
+                </div>
+                <button id="btn-volver" class="glass-hud px-3 md:px-5 py-2.5 md:py-3 rounded-xl text-[10px] md:text-xs font-bold uppercase tracking-widest text-slate-300 hover:text-white transition-colors" data-i18n="menu">Menú</button>
+            </div>
+        </div>
+
+        <!-- País objetivo (click/ciego) -->
+        <div id="click-target-ui" class="glass-hud flex-col items-center justify-center px-5 py-2 md:py-2.5 rounded-2xl border-b-4 hidden pointer-events-auto" style="border-bottom-color:var(--accent);">
+            <span class="text-[9px] md:text-[10px] font-bold text-slate-400 uppercase tracking-widest" data-i18n="find">Encuentra</span>
+            <span id="target-name" class="text-lg md:text-2xl font-black uppercase tracking-wide text-white text-center leading-tight">---</span>
+            <span id="target-hint" class="text-[9px] md:text-[10px] font-semibold text-slate-500 tracking-wide hidden"></span>
+        </div>
+
+        <!-- Modo teclado -->
+        <div id="type-target-ui" class="hidden flex-col items-center gap-2 pointer-events-auto">
+            <div id="type-mask" class="text-base md:text-2xl font-black tracking-[0.22em] text-white text-center px-2">_ _ _</div>
+            <div class="flex items-center gap-2">
+                <div class="glass-hud px-3 md:px-4 py-2 md:py-3 rounded-xl border-b-4 flex items-center w-[160px] md:w-72" id="type-input-container" style="border-bottom-color:var(--accent);">
+                    <input type="text" id="guess-input" placeholder="Escribe el país…" class="input-modern" autocomplete="off">
+                </div>
+                <button id="skip-btn" class="glass-hud px-3 md:px-4 py-2 md:py-3 rounded-xl text-[10px] md:text-xs font-bold uppercase hover:opacity-80 transition-opacity whitespace-nowrap" style="color:#f87171;" data-i18n="skip">Omitir</button>
+            </div>
+        </div>
+
+        <div class="flex justify-center items-end w-full relative pb-14 md:pb-0">
+            <div class="glass-hud flex flex-row flex-wrap md:flex-nowrap items-center justify-center gap-3 md:gap-5 px-4 md:px-7 py-2 md:py-3 rounded-2xl pointer-events-auto border-t-4 w-[95%] md:w-auto" id="hud-bottom-bar" style="border-top-color:var(--accent);">
+                <button id="reset-cam-btn" class="text-[9px] md:text-[10px] font-bold text-white uppercase tracking-widest hover:opacity-70 whitespace-nowrap" data-i18n="recenter">Centrar vista</button>
+                <div class="hidden md:block w-px h-5 bg-white/10"></div>
+                <div class="flex items-center gap-2">
+                    <span class="hidden sm:inline text-[8px] md:text-[9px] text-slate-400 font-bold uppercase tracking-widest" data-i18n="view">Vista</span>
+                    <select id="projection-select" class="text-[10px] md:text-xs font-bold bg-transparent border-none text-white outline-none cursor-pointer text-center"><option value="orthographic" data-i18n="view_globe">Globo 3D</option><option value="robinson" data-i18n="view_flat">Mapa plano</option></select>
+                </div>
+                <div class="w-px h-5 bg-white/10"></div>
+                <div class="flex items-center gap-2">
+                    <span class="hidden sm:inline text-[8px] md:text-[9px] text-slate-400 font-bold uppercase tracking-widest" data-i18n="theme">Tema</span>
+                    <select id="theme-select" class="text-[10px] md:text-xs font-bold bg-transparent border-none text-white outline-none cursor-pointer text-center">
+                        <option value="caricatura" selected data-i18n="th_cartoon">Caricatura</option>
+                        <option value="oceano" data-i18n="th_ocean">Océano</option>
+                        <option value="pizarra" data-i18n="th_chalk">Pizarra</option>
+                        <option value="bosque" data-i18n="th_forest">Bosque</option>
+                        <option value="atardecer" data-i18n="th_sunset">Atardecer</option>
+                        <option value="papel" data-i18n="th_paper">Papel</option>
+                    </select>
+                </div>
+            </div>
+            <div class="zoom-controls" id="zoom-controls-container">
+                <button id="btn-zoom-in" class="zoom-btn" aria-label="+">+</button>
+                <button id="btn-zoom-out" class="zoom-btn" aria-label="-">−</button>
+            </div>
+        </div>
+    </section>
+
+    <div id="toast-container"><div id="feedback-msg" class="toast"></div></div>
+
+    <div id="winner-modal" class="fixed inset-0 z-[100] hidden flex-col justify-center items-center p-4 overflow-y-auto" style="background-color:rgba(5,8,15,0.92);">
+        <div class="menu-card p-6 md:p-8 max-w-sm w-full text-center pointer-events-auto my-auto border-t-4" id="modal-content" style="border-top-color:var(--accent);">
+            <h2 class="text-3xl md:text-4xl font-black mb-1 text-white uppercase tracking-tighter" id="modal-title" data-i18n="result">Resultado</h2>
+            <p class="text-xs md:text-sm mb-5 text-slate-400 font-medium" id="modal-sub">—</p>
+            <div class="grid grid-cols-2 gap-3 mb-6">
+                <div class="bg-black/30 p-4 rounded-xl border border-white/10"><p class="text-[9px] md:text-[10px] uppercase font-bold text-slate-500 tracking-widest mb-1" data-i18n="time">Tiempo</p><p id="final-time" class="text-2xl md:text-3xl font-mono font-black text-white">00:00</p></div>
+                <div class="bg-black/30 p-4 rounded-xl border border-white/10"><p class="text-[9px] md:text-[10px] uppercase font-bold text-slate-500 tracking-widest mb-1" data-i18n="exact">Precisos</p><p id="final-perfect" class="text-2xl md:text-3xl font-black" style="color:var(--accent);">0</p></div>
+            </div>
+            <div class="flex gap-3">
+                <button id="btn-reintentar" class="flex-1 bg-white/5 text-white font-bold text-xs md:text-sm uppercase tracking-widest py-3 md:py-3.5 rounded-xl border border-white/15 hover:bg-white/10 transition-colors" data-i18n="retry">Reintentar</button>
+                <button id="btn-menu" class="flex-1 font-bold text-xs md:text-sm uppercase tracking-widest py-3 md:py-3.5 rounded-xl transition-colors" style="background-color:var(--accent); color:#052e3d;" data-i18n="menu">Menú</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        (function() {
+            const allWorldData = [
+                { iso:'CAN', name:'Canadá', aliases:['canada'], type:'poly', cont:'América', sub:'América del Norte' },
+                { iso:'USA', name:'Estados Unidos', aliases:['usa','eeuu','estados unidos de america'], type:'poly', cont:'América', sub:'América del Norte' },
+                { iso:'MEX', name:'México', aliases:['mexico'], type:'poly', cont:'América', sub:'América del Norte' },
+                { iso:'ARG', name:'Argentina', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'BOL', name:'Bolivia', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'BRA', name:'Brasil', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'CHL', name:'Chile', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'COL', name:'Colombia', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'ECU', name:'Ecuador', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'GUY', name:'Guyana', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'PRY', name:'Paraguay', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'PER', name:'Perú', aliases:['peru'], type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'SUR', name:'Surinam', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'URY', name:'Uruguay', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'VEN', name:'Venezuela', type:'poly', cont:'América', sub:'América del Sur' },
+                { iso:'BLZ', name:'Belice', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'CRI', name:'Costa Rica', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'SLV', name:'El Salvador', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'GTM', name:'Guatemala', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'HND', name:'Honduras', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'NIC', name:'Nicaragua', type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'PAN', name:'Panamá', aliases:['panama'], type:'poly', cont:'América', sub:'Centroamérica' },
+                { iso:'CUB', name:'Cuba', type:'poly', cont:'América', sub:'El Caribe' },
+                { iso:'DOM', name:'República Dominicana', aliases:['rep dominicana','republica dominicana'], type:'poly', cont:'América', sub:'El Caribe' },
+                { iso:'HTI', name:'Haití', aliases:['haiti'], type:'poly', cont:'América', sub:'El Caribe' },
+                { iso:'JAM', name:'Jamaica', type:'poly', cont:'América', sub:'El Caribe' },
+                { iso:'BHS', name:'Bahamas', type:'point', lat:25, lon:-77.3, cont:'América', sub:'El Caribe' },
+                { iso:'TTO', name:'Trinidad y Tobago', aliases:['trinidad'], type:'point', lat:10.6, lon:-61.2, cont:'América', sub:'El Caribe' },
+                { iso:'ATG', name:'Antigua y Barbuda', aliases:['antigua'], type:'point', lat:17.06, lon:-61.79, cont:'América', sub:'El Caribe' },
+                { iso:'BRB', name:'Barbados', type:'point', lat:13.19, lon:-59.54, cont:'América', sub:'El Caribe' },
+                { iso:'DMA', name:'Dominica', type:'point', lat:15.41, lon:-61.37, cont:'América', sub:'El Caribe' },
+                { iso:'GRD', name:'Granada', type:'point', lat:12.11, lon:-61.67, cont:'América', sub:'El Caribe' },
+                { iso:'KNA', name:'San Cristóbal y Nieves', aliases:['san cristobal','st kitts'], type:'point', lat:17.35, lon:-62.78, cont:'América', sub:'El Caribe' },
+                { iso:'LCA', name:'Santa Lucía', aliases:['santa lucia'], type:'point', lat:13.9, lon:-60.97, cont:'América', sub:'El Caribe' },
+                { iso:'VCT', name:'San Vicente y las Granadinas', aliases:['san vicente'], type:'point', lat:13.25, lon:-61.22, cont:'América', sub:'El Caribe' },
+                { iso:'ALB', name:'Albania', type:'poly', cont:'Europa' },
+                { iso:'AND', name:'Andorra', type:'point', lat:42.5, lon:1.5, cont:'Europa' },
+                { iso:'AUT', name:'Austria', type:'poly', cont:'Europa' },
+                { iso:'BLR', name:'Bielorrusia', type:'poly', cont:'Europa' },
+                { iso:'BEL', name:'Bélgica', aliases:['belgica'], type:'poly', cont:'Europa' },
+                { iso:'BIH', name:'Bosnia y Herzegovina', aliases:['bosnia'], type:'poly', cont:'Europa' },
+                { iso:'BGR', name:'Bulgaria', type:'poly', cont:'Europa' },
+                { iso:'HRV', name:'Croacia', type:'poly', cont:'Europa' },
+                { iso:'CYP', name:'Chipre', type:'point', lat:35.1, lon:33.3, cont:'Europa' },
+                { iso:'CZE', name:'República Checa', aliases:['republica checa','chequia'], type:'poly', cont:'Europa' },
+                { iso:'DNK', name:'Dinamarca', type:'poly', cont:'Europa' },
+                { iso:'EST', name:'Estonia', type:'poly', cont:'Europa' },
+                { iso:'FIN', name:'Finlandia', type:'poly', cont:'Europa' },
+                { iso:'FRA', name:'Francia', type:'poly', cont:'Europa' },
+                { iso:'DEU', name:'Alemania', type:'poly', cont:'Europa' },
+                { iso:'GRC', name:'Grecia', type:'poly', cont:'Europa' },
+                { iso:'HUN', name:'Hungría', aliases:['hungria'], type:'poly', cont:'Europa' },
+                { iso:'ISL', name:'Islandia', type:'poly', cont:'Europa' },
+                { iso:'IRL', name:'Irlanda', type:'poly', cont:'Europa' },
+                { iso:'ITA', name:'Italia', type:'poly', cont:'Europa' },
+                { iso:'LVA', name:'Letonia', type:'poly', cont:'Europa' },
+                { iso:'LIE', name:'Liechtenstein', type:'point', lat:47.1, lon:9.5, cont:'Europa' },
+                { iso:'LTU', name:'Lituania', type:'poly', cont:'Europa' },
+                { iso:'LUX', name:'Luxemburgo', type:'poly', cont:'Europa' },
+                { iso:'MLT', name:'Malta', type:'point', lat:35.9, lon:14.4, cont:'Europa' },
+                { iso:'MDA', name:'Moldavia', type:'poly', cont:'Europa' },
+                { iso:'MCO', name:'Mónaco', aliases:['monaco'], type:'point', lat:43.7, lon:7.4, cont:'Europa' },
+                { iso:'MNE', name:'Montenegro', type:'poly', cont:'Europa' },
+                { iso:'NLD', name:'Países Bajos', aliases:['paises bajos','holanda'], type:'poly', cont:'Europa' },
+                { iso:'MKD', name:'Macedonia del Norte', aliases:['macedonia'], type:'poly', cont:'Europa' },
+                { iso:'NOR', name:'Noruega', type:'poly', cont:'Europa' },
+                { iso:'POL', name:'Polonia', type:'poly', cont:'Europa' },
+                { iso:'PRT', name:'Portugal', type:'poly', cont:'Europa' },
+                { iso:'ROU', name:'Rumania', type:'poly', cont:'Europa' },
+                { iso:'RUS', name:'Rusia', type:'poly', cont:'Europa' },
+                { iso:'SMR', name:'San Marino', type:'point', lat:43.9, lon:12.4, cont:'Europa' },
+                { iso:'SRB', name:'Serbia', type:'poly', cont:'Europa' },
+                { iso:'SVK', name:'Eslovaquia', type:'poly', cont:'Europa' },
+                { iso:'SVN', name:'Eslovenia', type:'poly', cont:'Europa' },
+                { iso:'ESP', name:'España', aliases:['espana'], type:'poly', cont:'Europa' },
+                { iso:'SWE', name:'Suecia', type:'poly', cont:'Europa' },
+                { iso:'CHE', name:'Suiza', type:'poly', cont:'Europa' },
+                { iso:'UKR', name:'Ucrania', type:'poly', cont:'Europa' },
+                { iso:'GBR', name:'Reino Unido', aliases:['uk','inglaterra','gran bretaña','gran bretana'], type:'poly', cont:'Europa' },
+                { iso:'AFG', name:'Afganistán', aliases:['afganistan'], type:'poly', cont:'Asia' },
+                { iso:'ARM', name:'Armenia', type:'poly', cont:'Asia' },
+                { iso:'AZE', name:'Azerbaiyán', aliases:['azerbaiyan'], type:'poly', cont:'Asia' },
+                { iso:'BHR', name:'Baréin', aliases:['barein','bahrein'], type:'point', lat:26, lon:50.5, cont:'Asia' },
+                { iso:'BGD', name:'Bangladés', aliases:['banglades','bangladesh'], type:'poly', cont:'Asia' },
+                { iso:'BTN', name:'Bután', aliases:['butan'], type:'poly', cont:'Asia' },
+                { iso:'BRN', name:'Brunéi', aliases:['brunei'], type:'point', lat:4.5, lon:114.7, cont:'Asia' },
+                { iso:'KHM', name:'Camboya', type:'poly', cont:'Asia' },
+                { iso:'CHN', name:'China', type:'poly', cont:'Asia' },
+                { iso:'GEO', name:'Georgia', type:'poly', cont:'Asia' },
+                { iso:'IND', name:'India', type:'poly', cont:'Asia' },
+                { iso:'IDN', name:'Indonesia', type:'poly', cont:'Asia' },
+                { iso:'IRN', name:'Irán', aliases:['iran'], type:'poly', cont:'Asia' },
+                { iso:'IRQ', name:'Irak', type:'poly', cont:'Asia' },
+                { iso:'ISR', name:'Israel', type:'poly', cont:'Asia' },
+                { iso:'JPN', name:'Japón', aliases:['japon'], type:'poly', cont:'Asia' },
+                { iso:'JOR', name:'Jordania', type:'poly', cont:'Asia' },
+                { iso:'KAZ', name:'Kazajistán', aliases:['kazajistan'], type:'poly', cont:'Asia' },
+                { iso:'PRK', name:'Corea del Norte', aliases:['corea norte'], type:'poly', cont:'Asia' },
+                { iso:'KOR', name:'Corea del Sur', aliases:['corea sur'], type:'poly', cont:'Asia' },
+                { iso:'KWT', name:'Kuwait', type:'poly', cont:'Asia' },
+                { iso:'KGZ', name:'Kirguistán', aliases:['kirguistan'], type:'poly', cont:'Asia' },
+                { iso:'LAO', name:'Laos', type:'poly', cont:'Asia' },
+                { iso:'LBN', name:'Líbano', aliases:['libano'], type:'poly', cont:'Asia' },
+                { iso:'MYS', name:'Malasia', type:'poly', cont:'Asia' },
+                { iso:'MDV', name:'Maldivas', type:'point', lat:3.2, lon:73.2, cont:'Asia' },
+                { iso:'MNG', name:'Mongolia', type:'poly', cont:'Asia' },
+                { iso:'MMR', name:'Myanmar', aliases:['birmania'], type:'poly', cont:'Asia' },
+                { iso:'NPL', name:'Nepal', type:'poly', cont:'Asia' },
+                { iso:'OMN', name:'Omán', aliases:['oman'], type:'poly', cont:'Asia' },
+                { iso:'PAK', name:'Pakistán', aliases:['pakistan'], type:'poly', cont:'Asia' },
+                { iso:'PHL', name:'Filipinas', type:'poly', cont:'Asia' },
+                { iso:'QAT', name:'Catar', type:'poly', cont:'Asia' },
+                { iso:'SAU', name:'Arabia Saudita', type:'poly', cont:'Asia' },
+                { iso:'SGP', name:'Singapur', type:'point', lat:1.3, lon:103.8, cont:'Asia' },
+                { iso:'LKA', name:'Sri Lanka', type:'poly', cont:'Asia' },
+                { iso:'SYR', name:'Siria', type:'poly', cont:'Asia' },
+                { iso:'TWN', name:'Taiwán', aliases:['taiwan'], type:'poly', cont:'Asia' },
+                { iso:'TJK', name:'Tayikistán', aliases:['tayikistan'], type:'poly', cont:'Asia' },
+                { iso:'THA', name:'Tailandia', type:'poly', cont:'Asia' },
+                { iso:'TLS', name:'Timor Oriental', type:'poly', cont:'Asia' },
+                { iso:'TKM', name:'Turkmenistán', aliases:['turkmenistan'], type:'poly', cont:'Asia' },
+                { iso:'TUR', name:'Turquía', aliases:['turquia'], type:'poly', cont:'Asia' },
+                { iso:'ARE', name:'Emiratos Árabes Unidos', aliases:['eau','emiratos arabes','emiratos'], type:'poly', cont:'Asia' },
+                { iso:'UZB', name:'Uzbekistán', aliases:['uzbekistan'], type:'poly', cont:'Asia' },
+                { iso:'VNM', name:'Vietnam', type:'poly', cont:'Asia' },
+                { iso:'YEM', name:'Yemen', type:'poly', cont:'Asia' },
+                { iso:'DZA', name:'Argelia', type:'poly', cont:'África' },
+                { iso:'AGO', name:'Angola', type:'poly', cont:'África' },
+                { iso:'BEN', name:'Benín', aliases:['benin'], type:'poly', cont:'África' },
+                { iso:'BWA', name:'Botsuana', type:'poly', cont:'África' },
+                { iso:'BFA', name:'Burkina Faso', type:'poly', cont:'África' },
+                { iso:'BDI', name:'Burundi', type:'poly', cont:'África' },
+                { iso:'CMR', name:'Camerún', aliases:['camerun'], type:'poly', cont:'África' },
+                { iso:'CPV', name:'Cabo Verde', type:'point', lat:16, lon:-24, cont:'África' },
+                { iso:'CAF', name:'Rep. Centroafricana', aliases:['republica centroafricana','rca'], type:'poly', cont:'África' },
+                { iso:'TCD', name:'Chad', type:'poly', cont:'África' },
+                { iso:'COM', name:'Comoras', type:'point', lat:-11.6, lon:43.3, cont:'África' },
+                { iso:'COG', name:'República del Congo', aliases:['congo'], type:'poly', cont:'África' },
+                { iso:'COD', name:'Rep. Dem. del Congo', aliases:['rdc','republica democratica del congo'], type:'poly', cont:'África' },
+                { iso:'CIV', name:'Costa de Marfil', type:'poly', cont:'África' },
+                { iso:'DJI', name:'Yibuti', type:'poly', cont:'África' },
+                { iso:'EGY', name:'Egipto', type:'poly', cont:'África' },
+                { iso:'GNQ', name:'Guinea Ecuatorial', type:'poly', cont:'África' },
+                { iso:'ERI', name:'Eritrea', type:'poly', cont:'África' },
+                { iso:'SWZ', name:'Esuatini', aliases:['suazilandia'], type:'poly', cont:'África' },
+                { iso:'ETH', name:'Etiopía', aliases:['etiopia'], type:'poly', cont:'África' },
+                { iso:'GAB', name:'Gabón', aliases:['gabon'], type:'poly', cont:'África' },
+                { iso:'GMB', name:'Gambia', type:'poly', cont:'África' },
+                { iso:'GHA', name:'Ghana', type:'poly', cont:'África' },
+                { iso:'GIN', name:'Guinea', type:'poly', cont:'África' },
+                { iso:'GNB', name:'Guinea-Bisáu', aliases:['guinea bisau'], type:'poly', cont:'África' },
+                { iso:'KEN', name:'Kenia', type:'poly', cont:'África' },
+                { iso:'LSO', name:'Lesoto', type:'poly', cont:'África' },
+                { iso:'LBR', name:'Liberia', type:'poly', cont:'África' },
+                { iso:'LBY', name:'Libia', type:'poly', cont:'África' },
+                { iso:'MDG', name:'Madagascar', type:'poly', cont:'África' },
+                { iso:'MWI', name:'Malaui', type:'poly', cont:'África' },
+                { iso:'MLI', name:'Malí', aliases:['mali'], type:'poly', cont:'África' },
+                { iso:'MRT', name:'Mauritania', type:'poly', cont:'África' },
+                { iso:'MUS', name:'Mauricio', type:'point', lat:-20.3, lon:57.5, cont:'África' },
+                { iso:'MAR', name:'Marruecos', type:'poly', cont:'África' },
+                { iso:'MOZ', name:'Mozambique', type:'poly', cont:'África' },
+                { iso:'NAM', name:'Namibia', type:'poly', cont:'África' },
+                { iso:'NER', name:'Níger', aliases:['niger'], type:'poly', cont:'África' },
+                { iso:'NGA', name:'Nigeria', type:'poly', cont:'África' },
+                { iso:'RWA', name:'Ruanda', type:'poly', cont:'África' },
+                { iso:'STP', name:'Santo Tomé y Príncipe', aliases:['santo tome'], type:'point', lat:0.2, lon:6.7, cont:'África' },
+                { iso:'SEN', name:'Senegal', type:'poly', cont:'África' },
+                { iso:'SYC', name:'Seychelles', type:'point', lat:-4.6, lon:55.4, cont:'África' },
+                { iso:'SLE', name:'Sierra Leona', type:'poly', cont:'África' },
+                { iso:'SOM', name:'Somalia', type:'poly', cont:'África' },
+                { iso:'ZAF', name:'Sudáfrica', aliases:['sudafrica'], type:'poly', cont:'África' },
+                { iso:'SSD', name:'Sudán del Sur', aliases:['sudan del sur'], type:'poly', cont:'África' },
+                { iso:'SDN', name:'Sudán', aliases:['sudan'], type:'poly', cont:'África' },
+                { iso:'TZA', name:'Tanzania', type:'poly', cont:'África' },
+                { iso:'TGO', name:'Togo', type:'poly', cont:'África' },
+                { iso:'TUN', name:'Túnez', aliases:['tunez'], type:'poly', cont:'África' },
+                { iso:'UGA', name:'Uganda', type:'poly', cont:'África' },
+                { iso:'ZMB', name:'Zambia', type:'poly', cont:'África' },
+                { iso:'ZWE', name:'Zimbabue', type:'poly', cont:'África' },
+                { iso:'AUS', name:'Australia', type:'poly', cont:'Oceanía' },
+                { iso:'NZL', name:'Nueva Zelanda', type:'poly', cont:'Oceanía' },
+                { iso:'PNG', name:'Papúa Nueva Guinea', aliases:['papua'], type:'poly', cont:'Oceanía' },
+                { iso:'FJI', name:'Fiyi', type:'point', lat:-17.7, lon:178, cont:'Oceanía' },
+                { iso:'KIR', name:'Kiribati', type:'point', lat:1.4, lon:173, cont:'Oceanía' },
+                { iso:'MHL', name:'Islas Marshall', type:'point', lat:7.1, lon:171.2, cont:'Oceanía' },
+                { iso:'FSM', name:'Micronesia', type:'point', lat:7.4, lon:150.5, cont:'Oceanía' },
+                { iso:'NRU', name:'Nauru', type:'point', lat:-0.5, lon:166.9, cont:'Oceanía' },
+                { iso:'PLW', name:'Palaos', type:'point', lat:7.5, lon:134.5, cont:'Oceanía' },
+                { iso:'WSM', name:'Samoa', type:'point', lat:-13.7, lon:-172.1, cont:'Oceanía' },
+                { iso:'SLB', name:'Islas Salomón', aliases:['islas salomon'], type:'point', lat:-9.6, lon:160.1, cont:'Oceanía' },
+                { iso:'TON', name:'Tonga', type:'point', lat:-21.1, lon:-175.2, cont:'Oceanía' },
+                { iso:'TUV', name:'Tuvalu', type:'point', lat:-8.5, lon:179.2, cont:'Oceanía' },
+                { iso:'VUT', name:'Vanuatu', type:'point', lat:-15.3, lon:166.9, cont:'Oceanía' }
+            ];
+            const EN_NAMES = {
+                CAN:'Canada', USA:'United States', MEX:'Mexico', ARG:'Argentina', BOL:'Bolivia', BRA:'Brazil', CHL:'Chile', COL:'Colombia', ECU:'Ecuador', GUY:'Guyana', PRY:'Paraguay', PER:'Peru', SUR:'Suriname', URY:'Uruguay', VEN:'Venezuela',
+                BLZ:'Belize', CRI:'Costa Rica', SLV:'El Salvador', GTM:'Guatemala', HND:'Honduras', NIC:'Nicaragua', PAN:'Panama',
+                CUB:'Cuba', DOM:'Dominican Republic', HTI:'Haiti', JAM:'Jamaica', BHS:'Bahamas', TTO:'Trinidad and Tobago', ATG:'Antigua and Barbuda', BRB:'Barbados', DMA:'Dominica', GRD:'Grenada', KNA:'Saint Kitts and Nevis', LCA:'Saint Lucia', VCT:'Saint Vincent and the Grenadines',
+                ALB:'Albania', AND:'Andorra', AUT:'Austria', BLR:'Belarus', BEL:'Belgium', BIH:'Bosnia and Herzegovina', BGR:'Bulgaria', HRV:'Croatia', CYP:'Cyprus', CZE:'Czech Republic', DNK:'Denmark', EST:'Estonia', FIN:'Finland', FRA:'France', DEU:'Germany', GRC:'Greece', HUN:'Hungary', ISL:'Iceland', IRL:'Ireland', ITA:'Italy', LVA:'Latvia', LIE:'Liechtenstein', LTU:'Lithuania', LUX:'Luxembourg', MLT:'Malta', MDA:'Moldova', MCO:'Monaco', MNE:'Montenegro', NLD:'Netherlands', MKD:'North Macedonia', NOR:'Norway', POL:'Poland', PRT:'Portugal', ROU:'Romania', RUS:'Russia', SMR:'San Marino', SRB:'Serbia', SVK:'Slovakia', SVN:'Slovenia', ESP:'Spain', SWE:'Sweden', CHE:'Switzerland', UKR:'Ukraine', GBR:'United Kingdom',
+                AFG:'Afghanistan', ARM:'Armenia', AZE:'Azerbaijan', BHR:'Bahrain', BGD:'Bangladesh', BTN:'Bhutan', BRN:'Brunei', KHM:'Cambodia', CHN:'China', GEO:'Georgia', IND:'India', IDN:'Indonesia', IRN:'Iran', IRQ:'Iraq', ISR:'Israel', JPN:'Japan', JOR:'Jordan', KAZ:'Kazakhstan', PRK:'North Korea', KOR:'South Korea', KWT:'Kuwait', KGZ:'Kyrgyzstan', LAO:'Laos', LBN:'Lebanon', MYS:'Malaysia', MDV:'Maldives', MNG:'Mongolia', MMR:'Myanmar', NPL:'Nepal', OMN:'Oman', PAK:'Pakistan', PHL:'Philippines', QAT:'Qatar', SAU:'Saudi Arabia', SGP:'Singapore', LKA:'Sri Lanka', SYR:'Syria', TWN:'Taiwan', TJK:'Tajikistan', THA:'Thailand', TLS:'Timor-Leste', TKM:'Turkmenistan', TUR:'Turkey', ARE:'United Arab Emirates', UZB:'Uzbekistan', VNM:'Vietnam', YEM:'Yemen',
+                DZA:'Algeria', AGO:'Angola', BEN:'Benin', BWA:'Botswana', BFA:'Burkina Faso', BDI:'Burundi', CMR:'Cameroon', CPV:'Cape Verde', CAF:'Central African Republic', TCD:'Chad', COM:'Comoros', COG:'Republic of the Congo', COD:'DR Congo', CIV:'Ivory Coast', DJI:'Djibouti', EGY:'Egypt', GNQ:'Equatorial Guinea', ERI:'Eritrea', SWZ:'Eswatini', ETH:'Ethiopia', GAB:'Gabon', GMB:'Gambia', GHA:'Ghana', GIN:'Guinea', GNB:'Guinea-Bissau', KEN:'Kenya', LSO:'Lesotho', LBR:'Liberia', LBY:'Libya', MDG:'Madagascar', MWI:'Malawi', MLI:'Mali', MRT:'Mauritania', MUS:'Mauritius', MAR:'Morocco', MOZ:'Mozambique', NAM:'Namibia', NER:'Niger', NGA:'Nigeria', RWA:'Rwanda', STP:'Sao Tome and Principe', SEN:'Senegal', SYC:'Seychelles', SLE:'Sierra Leone', SOM:'Somalia', ZAF:'South Africa', SSD:'South Sudan', SDN:'Sudan', TZA:'Tanzania', TGO:'Togo', TUN:'Tunisia', UGA:'Uganda', ZMB:'Zambia', ZWE:'Zimbabwe',
+                AUS:'Australia', NZL:'New Zealand', PNG:'Papua New Guinea', FJI:'Fiji', KIR:'Kiribati', MHL:'Marshall Islands', FSM:'Micronesia', NRU:'Nauru', PLW:'Palau', WSM:'Samoa', SLB:'Solomon Islands', TON:'Tonga', TUV:'Tuvalu', VUT:'Vanuatu'
+            };
+
+            // ---------- I18N ----------
+            const T = {
+                es: { tagline:'Atlas interactivo · 194 países', mode:'Modo', mode_click:'Clásico', mode_click_d:'Con fronteras', mode_blind:'Ciego', mode_blind_d:'Sin fronteras', mode_type:'Teclado', mode_type_d:'Escribe',
+                    set_sound:'Sonido', set_timer:'Cronómetro', set_hint:'Pista inicial', set_rotate:'Giro auto', set_tries:'Intentos',
+                    grp_america:'América', grp_world:'Mundo', r_na:'Norteamérica', r_ca:'Centroamérica', r_sa:'Sudamérica', r_all_am:'América completa', r_carib:'El Caribe', r_eu:'Europa', r_as:'Asia', r_af:'África', r_oc:'Oceanía', r_random:'Sorpréndeme', r_world:'Mundo entero',
+                    view:'Vista', view_globe:'Globo 3D', view_flat:'Mapa plano', theme:'Tema', th_cartoon:'Caricatura', th_ocean:'Océano', th_chalk:'Pizarra', th_forest:'Bosque', th_sunset:'Atardecer', th_paper:'Papel',
+                    progress:'Progreso', time:'Tiempo', find:'Encuentra', menu:'Menú', skip:'Omitir', recenter:'Centrar vista', result:'Resultado', exact:'Precisos', retry:'Reintentar', type_ph:'Escribe el país…',
+                    perfect:'¡IMPECABLE!', second:'¡BIEN! (2º intento)', third:'ENCONTRADO (3º)', wrong:'INCORRECTO', tryagain:'INTENTA DE NUEVO', was:'Era:', countries:'países' },
+                en: { tagline:'Interactive atlas · 194 countries', mode:'Mode', mode_click:'Classic', mode_click_d:'With borders', mode_blind:'Blind', mode_blind_d:'No borders', mode_type:'Keyboard', mode_type_d:'Type',
+                    set_sound:'Sound', set_timer:'Timer', set_hint:'Initial hint', set_rotate:'Auto-spin', set_tries:'Tries',
+                    grp_america:'America', grp_world:'World', r_na:'North America', r_ca:'Central America', r_sa:'South America', r_all_am:'All America', r_carib:'Caribbean', r_eu:'Europe', r_as:'Asia', r_af:'Africa', r_oc:'Oceania', r_random:'Surprise me', r_world:'Whole world',
+                    view:'View', view_globe:'3D Globe', view_flat:'Flat map', theme:'Theme', th_cartoon:'Cartoon', th_ocean:'Ocean', th_chalk:'Chalkboard', th_forest:'Forest', th_sunset:'Sunset', th_paper:'Paper',
+                    progress:'Progress', time:'Time', find:'Find', menu:'Menu', skip:'Skip', recenter:'Recenter', result:'Result', exact:'Exact', retry:'Retry', type_ph:'Type the country…',
+                    perfect:'PERFECT!', second:'GOOD! (2nd try)', third:'FOUND (3rd)', wrong:'WRONG', tryagain:'TRY AGAIN', was:'It was:', countries:'countries' }
+            };
+            const REGION_LABEL = {
+                es:{'Mundo':'Mundo','América':'América completa','América del Norte':'Norteamérica','América del Sur':'Sudamérica','Centroamérica':'Centroamérica','El Caribe':'El Caribe','Europa':'Europa','Asia':'Asia','África':'África','Oceanía':'Oceanía'},
+                en:{'Mundo':'World','América':'All America','América del Norte':'North America','América del Sur':'South America','Centroamérica':'Central America','El Caribe':'Caribbean','Europa':'Europe','Asia':'Asia','África':'Africa','Oceanía':'Oceania'}
+            };
+            function t(k){ return (T[state.lang] && T[state.lang][k]) || T.es[k] || k; }
+            function getName(d){ return state.lang==='en' ? (EN_NAMES[d.iso] || d.name) : d.name; }
+
+            // ---------- REGIONES ----------
+            const REGION_CONFIG = {
+                'Mundo': { rot:{lon:0,lat:12}, range:{lon:[-180,180],lat:[-56,80]} },
+                'América': { rot:{lon:-80,lat:4}, range:{lon:[-128,-34],lat:[-56,74]} },
+                'América del Norte': { rot:{lon:-100,lat:42}, range:{lon:[-168,-52],lat:[12,74]} },
+                'América del Sur': { rot:{lon:-60,lat:-16}, range:{lon:[-90,-33],lat:[-56,14]} },
+                'Centroamérica': { rot:{lon:-86,lat:13}, range:{lon:[-93,-76],lat:[6,19]} },
+                'El Caribe': { rot:{lon:-71,lat:18}, range:{lon:[-86,-58],lat:[9,27]} },
+                'Europa': { rot:{lon:15,lat:52}, range:{lon:[-26,46],lat:[34,72]} },
+                'Asia': { rot:{lon:90,lat:28}, range:{lon:[26,150],lat:[-11,76]} },
+                'África': { rot:{lon:20,lat:2}, range:{lon:[-22,56],lat:[-38,38]} },
+                'Oceanía': { rot:{lon:150,lat:-22}, range:{lon:[110,188],lat:[-50,8]} }
+            };
+            const RANDOM_REGIONS = ['América del Norte','Centroamérica','América del Sur','América','El Caribe','Europa','Asia','África','Oceanía'];
+
+            // ---------- TEMAS (variados entre sí) ----------
+            const THEMES = {
+                caricatura: { space:'#050a12', bg:'#0b3a5c', ocean:'#2f93d4', land:'#5fab46', border:'#ffffff', coast:'#ffffff' },
+                oceano:     { space:'#03101f', bg:'#0a2740', ocean:'#0e3d68', land:'#5b86b0', border:'#082742', coast:'#cfe2f5' },
+                pizarra:    { space:'#0a0a0a', bg:'#171717', ocean:'#2a2a2a', land:'#6f6f6f', border:'#141414', coast:'#dadada' },
+                bosque:     { space:'#06140f', bg:'#0c2a22', ocean:'#15706e', land:'#57993a', border:'#123b35', coast:'#dceccf' },
+                atardecer:  { space:'#0a0714', bg:'#1c1630', ocean:'#322a4d', land:'#d99a63', border:'#150f24', coast:'#150f24' },
+                papel:      { space:'#0a0c12', bg:'#aab4c2', ocean:'#e8eef4', land:'#c2b59c', border:'#8d93a0', coast:'#717784' }
+            };
+            const ACCENT = '#38bdf8';
+
+            // Semáforo: 1º blanco, 2º amarillo, 3º naranja, revelado rojo. Papel: tonos complementarios.
+            function getStatusSet() {
+                if (state.theme === 'papel') return { perfect:'#4b5563', second:'#4d8b8b', third:'#b0844f', fail:'#9c5a5a', highlight:'#2f6fb0' };
+                return { perfect:'#ffffff', second:'#ffd83c', third:'#ff8c1a', fail:'#ef4444', highlight:'#38bdf8' };
+            }
+
+            const GLOBE_MIN = 0.62, GLOBE_MAX = 7.5, FLAT_MIN_FACTOR = 0.16, LAT_LIMIT = 66;
+
+            let state = {
+                active:false, region:'Mundo', mode:'click', theme:'caricatura', projection:'orthographic', lang:'es',
+                data:[], poly:[], point:[], zPoly:[], cPoint:[],
+                score:0, perfects:0, total:0, targetIndex:-1, unguessed:[], attempts:0, maxAttempts:3,
+                timer:0, interval:null, isAnimating:false, isDragging:false, isAdjustingView:false,
+                listenersBound:false, rotateTimer:null, revealed:new Set(), dockTimer:null,
+                settings:{ sound:true, timer:true, hint:false, rotate:true }
+            };
+
+            const $ = id => document.getElementById(id);
+            const dom = {
+                body:$('main-body'), intro:$('intro-screen'), hud:$('hud-screen'), map:$('map-div'),
+                regionName:$('hud-region-name'), score:$('score-display'), total:$('total-display'),
+                timer:$('timer-display'), timerBlock:$('timer-block'), timerSep:$('timer-sep'),
+                targetName:$('target-name'), targetHint:$('target-hint'), typeMask:$('type-mask'),
+                clickUI:$('click-target-ui'), typeUI:$('type-target-ui'), guessInput:$('guess-input'), skipBtn:$('skip-btn'),
+                volverBtn:$('btn-volver'), toast:$('feedback-msg'), modal:$('winner-modal'),
+                fTime:$('final-time'), fPerfect:$('final-perfect'), modalSub:$('modal-sub'),
+                btnReintentar:$('btn-reintentar'), resetCam:$('reset-cam-btn'),
+                projSel:$('projection-select'), themeSel:$('theme-select'), menuProj:$('menu-proj'), menuTheme:$('menu-theme'),
+                zIn:$('btn-zoom-in'), zOut:$('btn-zoom-out'),
+                modeBtns:document.querySelectorAll('.mode-select-btn'), regionBtns:document.querySelectorAll('.region-btn'),
+                toggles:document.querySelectorAll('.toggle[data-key]'), segAttempts:document.querySelectorAll('#seg-attempts button'),
+                langBtns:document.querySelectorAll('#lang-toggle button')
+            };
+
+            const norm = s => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]/g,"");
+            const formatTime = sec => `${Math.floor(sec/60).toString().padStart(2,'0')}:${(sec%60).toString().padStart(2,'0')}`;
+            const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+            const TOAST_BG = 'rgba(8,12,20,0.96)';
+
+            function hexMix(h1,h2,tt){ const a=parseInt(h1.slice(1),16),b=parseInt(h2.slice(1),16); const ar=(a>>16)&255,ag=(a>>8)&255,ab=a&255,br=(b>>16)&255,bg=(b>>8)&255,bb=b&255; const r=Math.round(ar+(br-ar)*tt),g=Math.round(ag+(bg-ag)*tt),bl=Math.round(ab+(bb-ab)*tt); return '#'+((1<<24)+(r<<16)+(g<<8)+bl).toString(16).slice(1); }
+
+            function applyLang(){
+                document.querySelectorAll('[data-i18n]').forEach(el=>{ const k=el.getAttribute('data-i18n'); const v=t(k); if(v!=null) el.textContent=v; });
+                dom.guessInput.placeholder = t('type_ph');
+                if(state.active){ dom.regionName.textContent = (REGION_LABEL[state.lang][state.region]||state.region); if(state.mode!=='type' && state.targetIndex>=0) dom.targetName.textContent = getName(state.data[state.targetIndex]); }
+            }
+
+            // ---------- SONIDO ----------
+            let audioCtx=null;
+            function beep(kind){ if(!state.settings.sound) return; try{ audioCtx=audioCtx||new (window.AudioContext||window.webkitAudioContext)(); if(audioCtx.state==='suspended') audioCtx.resume(); const o=audioCtx.createOscillator(),g=audioCtx.createGain(); o.connect(g); g.connect(audioCtx.destination); const now=audioCtx.currentTime; let f=660,tp='sine',d=0.18; if(kind==='great')f=880; else if(kind==='good')f=600; else if(kind==='bad'){f=170;tp='square';d=0.22;} else if(kind==='win'){f=990;d=0.4;} o.type=tp; o.frequency.value=f; g.gain.setValueAtTime(0.0001,now); g.gain.exponentialRampToValueAtTime(0.16,now+0.012); g.gain.exponentialRampToValueAtTime(0.0001,now+d); o.start(now); o.stop(now+d+0.02);}catch(e){} }
+
+            function showToast(msg,color,shake=false){ dom.toast.textContent=msg; dom.toast.style.color=color; dom.toast.style.borderColor=color; dom.toast.style.backgroundColor=TOAST_BG; dom.toast.classList.remove('show','shake'); void dom.toast.offsetWidth; dom.toast.classList.add('show'); if(shake) dom.toast.classList.add('shake'); clearTimeout(dom.toast._t); dom.toast._t=setTimeout(()=>dom.toast.classList.remove('show','shake'),2000); }
+
+            function getActiveTheme(){ return THEMES[state.theme]||THEMES.caricatura; }
+            function getColorscale(){ const th=getActiveTheme(),S=getStatusSet(); return [[0.0,th.land],[1/6,S.perfect],[2/6,S.second],[3/6,S.third],[4/6,S.fail],[5/6,S.fail],[1.0,S.highlight]]; }
+            function statusColor(s){ const th=getActiveTheme(),S=getStatusSet(); return s===1?S.perfect:s===2?S.second:s===3?S.third:s===4?S.fail:s===5?S.fail:s===6?S.highlight:th.land; }
+            function colorTerritory(iso,status){ const pIdx=state.poly.findIndex(d=>d.iso===iso); if(pIdx!==-1){ state.zPoly[pIdx]=status; Plotly.restyle(dom.map,{z:[state.zPoly]},0); return; } const ptIdx=state.point.findIndex(d=>d.iso===iso); if(ptIdx!==-1){ state.cPoint[ptIdx]=statusColor(status); Plotly.restyle(dom.map,{'marker.color':[state.cPoint]},1); } }
+
+            function spaceColor(){ const th=getActiveTheme(); return state.projection==='orthographic' ? th.space : th.ocean; }
+            function applyThemeBackground(){ dom.body.style.backgroundColor=spaceColor(); dom.body.classList.toggle('flat-mode', state.projection!=='orthographic'); }
+            function pointSize(){ return window.innerWidth<768?11:14; }
+
+            // ---------- RENDER ----------
+            function renderMap(regionKey){
+                stopAutoRotate();
+                const cfg=REGION_CONFIG[regionKey]||REGION_CONFIG['Mundo'];
+                const isGlobe=state.projection==='orthographic';
+                const th=getActiveTheme();
+                const blind=state.mode==='blind';
+                const dimLand=hexMix(th.land,th.space,0.5);
+                const countryC = blind ? th.land : th.border;   // en ciego, fronteras del color de la tierra => invisibles
+                const countryW = blind ? 0.4 : 0.6;
+                const sp=spaceColor();
+                const mobile=window.innerWidth<768;
+                const grid = state.theme==='papel' ? 'rgba(40,50,60,0.16)' : 'rgba(255,255,255,0.09)';
+
+                const trPoly={ type:'choropleth', locationmode:'ISO-3', locations:state.poly.map(d=>d.iso), z:state.zPoly, zmin:0, zmax:6, colorscale:getColorscale(), showscale:false, marker:{line:{color:countryC,width:countryW}}, hoverinfo:'none', customdata:state.poly.map(d=>d.iso) };
+                const trPoint={ type:'scattergeo', lat:state.point.map(d=>d.lat), lon:state.point.map(d=>d.lon), mode:'markers', marker:{size:pointSize(),color:state.cPoint,symbol:'circle',line:{color:countryC,width:blind?0.4:1.2},opacity:1}, hoverinfo:'none', customdata:state.point.map(d=>d.iso) };
+
+                const layout={
+                    margin:{t:0,b:0,l:0,r:0}, paper_bgcolor:sp, plot_bgcolor:sp, dragmode:false,
+                    geo:{ bgcolor:sp, showframe:false, showcoastlines:true, coastlinecolor:th.coast, coastlinewidth:isGlobe?1:0.8, resolution:110, showland:true, landcolor:dimLand, showocean:true, oceancolor:th.ocean, showlakes:false, showcountries:false,
+                        projection:{ type:state.projection, rotation: isGlobe?{lon:cfg.rot.lon,lat:clamp(cfg.rot.lat,-LAT_LIMIT,LAT_LIMIT),roll:0}:undefined, scale: isGlobe ? (state.active?(mobile?0.92:1.05):(mobile?0.6:0.72)) : 1.0 },
+                        lonaxis: isGlobe?undefined:{range:[...cfg.range.lon],showgrid:true,gridcolor:grid,gridwidth:0.5,dtick:30},
+                        lataxis: isGlobe?undefined:{range:[...cfg.range.lat],showgrid:true,gridcolor:grid,gridwidth:0.5,dtick:20}
+                    }
+                };
+
+                Plotly.react(dom.map,[trPoly,trPoint],layout,{responsive:true,displayModeBar:false,scrollZoom:false,doubleClick:false})
+                    .then(()=>{ Plotly.Plots.resize(dom.map); if(!state.listenersBound){ dom.map.on('plotly_click',onMapClick); state.listenersBound=true; } if(!state.active && isGlobe && state.settings.rotate) startAutoRotate(); });
+            }
+
+            // ---------- ROTACIÓN PROPIA (natural, tope en polos) ----------
+            let dragging=false,lastX=0,lastY=0,pendingRot=null,rafOn=false,downX=0,downY=0;
+            function pointerDown(x,y){ dragging=true; lastX=x; lastY=y; downX=x; downY=y; state.isDragging=false; stopAutoRotate(); }
+            function pointerMove(x,y){
+                if(!dragging) return;
+                if(Math.hypot(x-downX,y-downY)>5) state.isDragging=true;
+                if(state.projection!=='orthographic'){ lastX=x; lastY=y; return; }
+                const geo=dom.map.layout&&dom.map.layout.geo; if(!geo||!geo.projection||!geo.projection.rotation){ lastX=x; lastY=y; return; }
+                const dx=x-lastX, dy=y-lastY; lastX=x; lastY=y;
+                const scale=geo.projection.scale||1; const k=0.4/Math.sqrt(scale);
+                const lon=(geo.projection.rotation.lon||0) - dx*k;            // agarra y arrastra (natural)
+                const lat=clamp((geo.projection.rotation.lat||0) + dy*k, -LAT_LIMIT, LAT_LIMIT);
+                pendingRot={lon,lat};
+                if(!rafOn){ rafOn=true; requestAnimationFrame(applyRot); }
+            }
+            function applyRot(){ rafOn=false; if(!pendingRot) return; const r=pendingRot; pendingRot=null; state.isAdjustingView=true; Plotly.relayout(dom.map,{'geo.projection.rotation.lon':r.lon,'geo.projection.rotation.lat':r.lat,'geo.projection.rotation.roll':0}).then(()=>{state.isAdjustingView=false;}); }
+            function pointerUp(){ dragging=false; }
+
+            // ---------- ZOOM ----------
+            function zoomBy(factor){
+                const lay=dom.map.layout; if(!lay||!lay.geo) return; stopAutoRotate();
+                if(state.projection==='orthographic'){
+                    const cur=(lay.geo.projection&&lay.geo.projection.scale)||1; const next=clamp(cur*factor,GLOBE_MIN,GLOBE_MAX);
+                    if(Math.abs(next-cur)<0.0001) return; state.isAdjustingView=true;
+                    Plotly.relayout(dom.map,{'geo.projection.scale':next}).then(()=>{state.isAdjustingView=false;});
+                } else {
+                    const base=(REGION_CONFIG[state.region]||REGION_CONFIG['Mundo']).range;
+                    const bSpanLon=base.lon[1]-base.lon[0], bSpanLat=base.lat[1]-base.lat[0];
+                    const cLon=(base.lon[0]+base.lon[1])/2, cLat=(base.lat[0]+base.lat[1])/2; // centrado: no se desplaza
+                    let lon=lay.geo.lonaxis.range, lat=lay.geo.lataxis.range;
+                    let spanLon=clamp((lon[1]-lon[0])/factor, bSpanLon*FLAT_MIN_FACTOR, bSpanLon);
+                    let spanLat=clamp((lat[1]-lat[0])/factor, bSpanLat*FLAT_MIN_FACTOR, bSpanLat);
+                    state.isAdjustingView=true;
+                    Plotly.relayout(dom.map,{'geo.lonaxis.range':[cLon-spanLon/2,cLon+spanLon/2],'geo.lataxis.range':[cLat-spanLat/2,cLat+spanLat/2]}).then(()=>{state.isAdjustingView=false;});
+                }
+            }
+
+            // ---------- GIRO AUTO ----------
+            function startAutoRotate(){ stopAutoRotate(); if(state.projection!=='orthographic') return; state.rotateTimer=setInterval(()=>{ if(state.active||state.isAdjustingView||dragging) return; const geo=dom.map.layout&&dom.map.layout.geo; if(!geo||!geo.projection||!geo.projection.rotation) return; const lon=(geo.projection.rotation.lon||0)+0.22; state.isAdjustingView=true; Plotly.relayout(dom.map,{'geo.projection.rotation.lon':lon}).then(()=>{state.isAdjustingView=false;}); },60); }
+            function stopAutoRotate(){ if(state.rotateTimer){ clearInterval(state.rotateTimer); state.rotateTimer=null; } }
+
+            // ---------- PARTIDA ----------
+            function filterRegion(rk){ if(rk==='Mundo') return allWorldData.slice(); if(rk==='América') return allWorldData.filter(d=>d.cont==='América'&&d.sub!=='El Caribe'); if(rk==='El Caribe') return allWorldData.filter(d=>d.sub==='El Caribe'); if(rk==='América del Norte'||rk==='Centroamérica'||rk==='América del Sur') return allWorldData.filter(d=>d.sub===rk); return allWorldData.filter(d=>d.cont===rk); }
+
+            function startGame(regionKey){
+                if(regionKey==='__random__') regionKey=RANDOM_REGIONS[Math.floor(Math.random()*RANDOM_REGIONS.length)];
+                stopAutoRotate(); clearTimeout(state.dockTimer);
+                state.region=regionKey;
+                state.mode=[...dom.modeBtns].find(b=>b.classList.contains('active')).dataset.mode;
+                state.theme=dom.themeSel.value; state.projection=dom.projSel.value;
+                applyThemeBackground();
+                let raw=filterRegion(regionKey); if(raw.length===0) raw=allWorldData.slice();
+                state.data=raw; state.poly=raw.filter(d=>d.type==='poly'); state.point=raw.filter(d=>d.type==='point');
+                state.zPoly=Array(state.poly.length).fill(0); state.cPoint=Array(state.point.length).fill(getActiveTheme().land);
+                state.total=raw.length; dom.regionName.textContent=(REGION_LABEL[state.lang][regionKey]||regionKey); dom.total.textContent=state.total;
+                updateHudColors();
+                const showTimer=state.settings.timer; dom.timerBlock.style.display=showTimer?'':'none'; dom.timerSep.style.display=showTimer?'':'none';
+                if(state.mode==='type'){ dom.clickUI.classList.add('hidden'); dom.clickUI.classList.remove('flex'); dom.typeUI.classList.remove('hidden'); dom.typeUI.classList.add('flex'); }
+                else { dom.clickUI.classList.remove('hidden'); dom.clickUI.classList.add('flex'); dom.clickUI.classList.remove('docked'); dom.typeUI.classList.add('hidden'); dom.typeUI.classList.remove('flex'); }
+                dom.intro.style.opacity='0';
+                setTimeout(()=>{ dom.intro.classList.add('hidden'); dom.intro.classList.remove('flex'); dom.hud.classList.remove('hidden'); dom.hud.classList.add('flex'); dom.modal.classList.add('hidden'); dom.modal.classList.remove('flex'); renderMap(regionKey); },450);
+                state.active=true; state.score=0; state.perfects=0; state.timer=0; state.isAnimating=false;
+                state.unguessed=raw.map((_,i)=>i); dom.score.textContent='0'; dom.timer.textContent='00:00';
+                if(state.interval) clearInterval(state.interval);
+                if(showTimer) state.interval=setInterval(()=>{ state.timer++; dom.timer.textContent=formatTime(state.timer); },1000);
+                setTimeout(nextTarget,750);
+            }
+
+            function updateHudColors(){ dom.clickUI.style.borderBottomColor=ACCENT; dom.regionName.style.color=ACCENT; $('score-display').style.color=ACCENT; $('hud-logo-border').style.borderLeftColor=ACCENT; $('type-input-container').style.borderBottomColor=ACCENT; $('hud-bottom-bar').style.borderTopColor=ACCENT; }
+
+            const isLetter = ch => /[a-zA-ZÀ-ÿ]/.test(ch);
+            function buildMask(name){ return name.split('').map((ch,i)=> ch===' ' ? '  ' : (isLetter(ch)&&!state.revealed.has(i) ? '_' : ch)).join(' '); }
+            function revealRandomLetter(name){ const hidden=[]; for(let i=0;i<name.length;i++) if(isLetter(name[i])&&!state.revealed.has(i)) hidden.push(i); if(hidden.length) state.revealed.add(hidden[Math.floor(Math.random()*hidden.length)]); }
+
+            function nextTarget(){
+                if(!state.active) return;
+                const r=Math.floor(Math.random()*state.unguessed.length);
+                state.targetIndex=state.unguessed[r]; state.attempts=0; state.revealed=new Set();
+                const tgt=state.data[state.targetIndex]; const nm=getName(tgt);
+                if(state.mode==='type'){
+                    colorTerritory(tgt.iso,6);
+                    if(state.settings.hint) revealRandomLetter(nm);
+                    dom.typeMask.textContent=buildMask(nm);
+                    dom.guessInput.value=''; dom.guessInput.classList.remove('input-error'); dom.guessInput.placeholder=t('type_ph');
+                    setTimeout(()=>dom.guessInput.focus(),50);
+                } else {
+                    dom.targetName.textContent=nm;
+                    if(state.settings.hint){ dom.targetHint.textContent=(state.lang==='en'?(tgt.sub||tgt.cont):(tgt.sub||tgt.cont)); dom.targetHint.classList.remove('hidden'); }
+                    else dom.targetHint.classList.add('hidden');
+                    // aparece al centro y luego se acomoda a un lado
+                    dom.clickUI.classList.remove('docked');
+                    clearTimeout(state.dockTimer);
+                    state.dockTimer=setTimeout(()=>dom.clickUI.classList.add('docked'),1150);
+                }
+            }
+
+            function checkGuess(v,t2){ const n=norm(v); if(n===norm(t2.name)) return true; if(EN_NAMES[t2.iso] && n===norm(EN_NAMES[t2.iso])) return true; if(t2.aliases) for(let a of t2.aliases) if(n===norm(a)) return true; return false; }
+
+            function handleCorrect(iso){
+                state.isAnimating=true; let status,msg,col; const S=getStatusSet();
+                if(state.attempts===0){ status=1; state.perfects++; msg=t('perfect'); col=S.perfect; beep('great'); }
+                else if(state.attempts===1){ status=2; msg=t('second'); col=S.second; beep('good'); }
+                else { status=3; msg=t('third'); col=S.third; beep('good'); }
+                if(col==='#ffffff') col='#cbd5e1';
+                colorTerritory(iso,status); state.score++; dom.score.textContent=state.score;
+                state.unguessed=state.unguessed.filter(i=>i!==state.targetIndex);
+                showToast(msg,col);
+                if(state.unguessed.length===0) setTimeout(winGame,600); else setTimeout(()=>{ state.isAnimating=false; nextTarget(); },600);
+            }
+
+            function handleWrong(iso,skip=false){
+                state.isAnimating=true; if(!skip) state.attempts++; if(!skip) beep('bad'); const S=getStatusSet();
+                if(state.mode==='type' && !skip){ revealRandomLetter(getName(state.data[state.targetIndex])); dom.typeMask.textContent=buildMask(getName(state.data[state.targetIndex])); dom.guessInput.classList.add('input-error'); showToast(t('tryagain'),S.fail,true); }
+                else if(state.mode!=='type' && !skip){ colorTerritory(iso,5); showToast(t('wrong'),S.fail,true); }
+                else if(skip){ state.attempts=state.maxAttempts; }
+                setTimeout(()=>{
+                    if(state.mode!=='type' && !skip) colorTerritory(iso,0);
+                    if(state.mode==='type') dom.guessInput.classList.remove('input-error');
+                    if(state.attempts>=state.maxAttempts){ const tgt=state.data[state.targetIndex]; colorTerritory(tgt.iso,4); showToast(`${t('was')} ${getName(tgt)}`,S.fail); state.score++; dom.score.textContent=state.score; state.unguessed=state.unguessed.filter(i=>i!==state.targetIndex); if(state.unguessed.length===0) setTimeout(winGame,1200); else setTimeout(()=>{ state.isAnimating=false; nextTarget(); },1500); }
+                    else state.isAnimating=false;
+                },400);
+            }
+
+            function onMapClick(data){
+                if(state.isDragging||!state.active||state.isAnimating||state.mode==='type') return;
+                const pt=data.points&&data.points[0]; if(!pt) return; const iso=pt.customdata; if(!iso) return;
+                const th=getActiveTheme();
+                const pIdx=state.poly.findIndex(d=>d.iso===iso); if(pIdx!==-1 && state.zPoly[pIdx]>0 && state.zPoly[pIdx]<5) return;
+                const ptIdx=state.point.findIndex(d=>d.iso===iso); if(ptIdx!==-1 && state.cPoint[ptIdx]!==th.land) return;
+                if(iso===state.data[state.targetIndex].iso) handleCorrect(iso); else handleWrong(iso);
+            }
+
+            function winGame(){
+                state.active=false; clearInterval(state.interval); clearTimeout(state.dockTimer); beep('win');
+                dom.fTime.textContent=state.settings.timer?formatTime(state.timer):'—';
+                dom.fPerfect.textContent=`${state.perfects} / ${state.total}`;
+                dom.modalSub.textContent=`${REGION_LABEL[state.lang][state.region]||state.region} · ${state.total} ${t('countries')}`;
+                $('final-perfect').style.color=ACCENT; $('modal-content').style.borderTopColor=ACCENT;
+                dom.modal.classList.remove('hidden'); dom.modal.classList.add('flex');
+            }
+
+            function exitToMenu(){
+                state.active=false; clearInterval(state.interval); clearTimeout(state.dockTimer);
+                dom.hud.classList.add('hidden'); dom.hud.classList.remove('flex'); dom.modal.classList.add('hidden'); dom.modal.classList.remove('flex'); dom.intro.classList.remove('hidden'); dom.intro.classList.add('flex');
+                setTimeout(()=>dom.intro.style.opacity='1',50);
+                state.region='Mundo'; state.poly=[]; state.point=[]; state.theme=dom.themeSel.value; state.projection=dom.projSel.value;
+                applyThemeBackground(); renderMap('Mundo');
+            }
+
+            // ---------- SINCRONÍA / IDIOMA ----------
+            function setProjection(val){ state.projection=val; dom.projSel.value=val; dom.menuProj.value=val; applyThemeBackground(); renderMap(state.active?state.region:'Mundo'); if(state.active) updateHudColors(); }
+            function applyThemeLive(){ const th=getActiveTheme(),isGlobe=state.projection==='orthographic',blind=state.mode==='blind',sp=spaceColor(); applyThemeBackground(); Plotly.relayout(dom.map,{'geo.landcolor':hexMix(th.land,th.space,0.5),'geo.oceancolor':th.ocean,'geo.coastlinecolor':th.coast,'geo.bgcolor':sp,paper_bgcolor:sp,plot_bgcolor:sp}); Plotly.restyle(dom.map,{colorscale:[getColorscale()],'marker.line.color':blind?th.land:th.border},0); const lands=Object.values(THEMES).map(x=>x.land); state.cPoint=state.cPoint.map(c=>lands.includes(c)?th.land:c); Plotly.restyle(dom.map,{'marker.color':[state.cPoint],'marker.line.color':blind?th.land:th.border},1); }
+            function setTheme(val){ state.theme=val; dom.themeSel.value=val; dom.menuTheme.value=val; if(dom.map.data) applyThemeLive(); else { applyThemeBackground(); renderMap('Mundo'); } }
+            function setLang(val){ state.lang=val; dom.langBtns.forEach(b=>b.classList.toggle('on',b.dataset.lang===val)); document.documentElement.lang=val; applyLang(); }
+
+            // ---------- EVENTOS ----------
+            dom.modeBtns.forEach(b=>b.addEventListener('click',e=>{ dom.modeBtns.forEach(x=>x.classList.remove('active')); e.currentTarget.classList.add('active'); }));
+            dom.regionBtns.forEach(b=>b.addEventListener('click',e=>{ if(!audioCtx){ try{ audioCtx=new (window.AudioContext||window.webkitAudioContext)(); }catch(x){} } startGame(e.currentTarget.dataset.region); }));
+            dom.toggles.forEach(tg=>tg.addEventListener('click',()=>{ const k=tg.dataset.key; state.settings[k]=!state.settings[k]; tg.classList.toggle('on',state.settings[k]); if(k==='rotate'){ if(state.settings.rotate&&!state.active&&state.projection==='orthographic') startAutoRotate(); else stopAutoRotate(); } }));
+            dom.segAttempts.forEach(b=>b.addEventListener('click',()=>{ dom.segAttempts.forEach(x=>x.classList.remove('on')); b.classList.add('on'); state.maxAttempts=parseInt(b.dataset.attempts,10); }));
+            dom.langBtns.forEach(b=>b.addEventListener('click',()=>setLang(b.dataset.lang)));
+
+            document.querySelectorAll('#btn-volver, #btn-menu').forEach(b=>b.addEventListener('click',exitToMenu));
+            dom.btnReintentar.addEventListener('click',()=>startGame(state.region));
+            dom.resetCam.addEventListener('click',()=>{ if(state.active) renderMap(state.region); });
+            dom.projSel.addEventListener('change',e=>setProjection(e.target.value));
+            dom.menuProj.addEventListener('change',e=>setProjection(e.target.value));
+            dom.themeSel.addEventListener('change',e=>setTheme(e.target.value));
+            dom.menuTheme.addEventListener('change',e=>setTheme(e.target.value));
+            dom.zIn.addEventListener('click',()=>zoomBy(1.45));
+            dom.zOut.addEventListener('click',()=>zoomBy(1/1.45));
+            dom.map.addEventListener('wheel',e=>{ e.preventDefault(); zoomBy(e.deltaY<0?1.12:1/1.12); },{passive:false});
+
+            dom.map.addEventListener('mousedown',e=>pointerDown(e.clientX,e.clientY));
+            window.addEventListener('mousemove',e=>pointerMove(e.clientX,e.clientY));
+            window.addEventListener('mouseup',pointerUp);
+            let pinchDist=0;
+            dom.map.addEventListener('touchstart',e=>{ if(e.touches.length===2){ pinchDist=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY); dragging=false; } else if(e.touches.length){ pointerDown(e.touches[0].clientX,e.touches[0].clientY); } },{passive:true});
+            dom.map.addEventListener('touchmove',e=>{ if(e.touches.length===2&&pinchDist>0){ const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY); const f=d/pinchDist; if(Math.abs(f-1)>0.04){ zoomBy(f); pinchDist=d; } } else if(e.touches.length===1){ pointerMove(e.touches[0].clientX,e.touches[0].clientY); } },{passive:true});
+            dom.map.addEventListener('touchend',e=>{ if(e.touches.length<2) pinchDist=0; if(e.touches.length===0) pointerUp(); },{passive:true});
+
+            dom.guessInput.addEventListener('keydown',e=>{ if(e.key!=='Enter'||state.mode!=='type'||!state.active||state.isAnimating) return; const v=e.target.value; const tg=state.data[state.targetIndex]; if(checkGuess(v,tg)){ dom.guessInput.value=''; handleCorrect(tg.iso); } else if(norm(v).length>0){ dom.guessInput.value=''; handleWrong(tg.iso); } });
+            dom.skipBtn.addEventListener('click',()=>{ if(state.mode!=='type'||!state.active||state.isAnimating) return; dom.guessInput.value=''; handleWrong(state.data[state.targetIndex].iso,true); });
+
+            let resizeT; window.addEventListener('resize',()=>{ clearTimeout(resizeT); resizeT=setTimeout(()=>{ if(dom.map.data){ Plotly.restyle(dom.map,{'marker.size':pointSize()},1); Plotly.Plots.resize(dom.map); } },150); });
+
+            // ---------- INICIO ----------
+            setLang('es');
+            applyThemeBackground();
+            renderMap('Mundo');
+
+        })();
+    </script>
+</body>
+</html>
